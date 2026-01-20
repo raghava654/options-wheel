@@ -3,9 +3,10 @@ from .user_agent_mixin import UserAgentMixin
 from alpaca.trading.client import TradingClient
 from alpaca.data.historical.option import OptionHistoricalDataClient
 from alpaca.data.historical.stock import StockHistoricalDataClient, StockLatestTradeRequest
-from alpaca.data.requests import OptionSnapshotRequest
+from alpaca.data.requests import OptionSnapshotRequest, StockBarsRequest
 from alpaca.trading.requests import GetOptionContractsRequest, MarketOrderRequest
 from alpaca.trading.enums import ContractType, AssetStatus, AssetClass
+from alpaca.data.timeframe import TimeFrame
 from datetime import timedelta
 from zoneinfo import ZoneInfo
 import datetime
@@ -35,6 +36,12 @@ class BrokerClient:
         )
         self.trade_client.submit_order(req)
 
+    def market_buy(self, symbol, qty=1):
+        req = MarketOrderRequest(
+            symbol=symbol, qty=qty, side='buy', type='market', time_in_force='day'
+        )
+        self.trade_client.submit_order(req)
+
     def get_option_snapshot(self, symbol):
         if isinstance(symbol, str):
             req = OptionSnapshotRequest(symbol_or_symbols=symbol)
@@ -57,6 +64,14 @@ class BrokerClient:
     def get_stock_latest_trade(self, symbol):
         req = StockLatestTradeRequest(symbol_or_symbols=symbol)
         return self.stock_client.get_stock_latest_trade(req)
+
+    def get_stock_bars(self, symbol, timeframe, start):
+        req = StockBarsRequest(
+            symbol_or_symbols=symbol,
+            timeframe=timeframe,
+            start=start
+        )
+        return self.stock_client.get_stock_bars(req)
 
     def get_options_contracts(self, underlying_symbols, contract_type=None):
         timezone = ZoneInfo("America/New_York")

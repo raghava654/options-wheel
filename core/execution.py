@@ -62,3 +62,124 @@ def sell_calls(client, symbol, purchase_price, stock_qty, strat_logger = None):
             strat_logger.log_sold_calls(contract.to_dict())
     else:
         logger.info(f"No viable call options found for {symbol}")
+
+from config.params import PROFIT_TAKE_RATIO, ROLL_WHEN_DTE_LESS_THAN, ROLL_WHEN_ITM
+from alpaca.trading.enums import AssetClass, PositionSide
+import datetime
+from core.utils import get_ny_timestamp, get_today
+
+def manage_positions(client, positions, strat_logger=None):
+    """
+    Check short positions for active management:
+    1. Profit Taking: Close if profit > TARGET.
+    2. Rolling: Roll out if DTE < LIMIT and ITM.
+    """ 
+
+    # Helper to parse symbol (e.g., RIVN230120P00015000)
+    # This is a bit hacky, normally you'd use a library or regex, 
+    # but Alpaca symbols are standard OCC.
+    # We will trust the API data mostly.
+    
+    for p in positions:
+        # We only care about Short Options
+        if p.asset_class != AssetClass.US_OPTION or p.side != PositionSide.SHORT:
+            continue
+
+        symbol = p.symbol
+        entry_price = float(p.avg_entry_price)
+        current_price = float(p.current_price)
+        qty_to_close = abs(int(float(p.qty)))
+        
+        # Guard against zero division
+        if entry_price == 0:
+            continue
+            
+        # --- 1. PROFT TAKING CHECK ---
+        profit_pct = (entry_price - current_price) / entry_price
+
+        if profit_pct >= PROFIT_TAKE_RATIO:
+            msg = f"💰 Profit Target Reached for {symbol}! Entry: ${entry_price:.2f}, Current: ${current_price:.2f} ({profit_pct:.1%}). Closing position."
+            logger.info(msg)
+            client.market_buy(symbol, qty=qty_to_close)
+            continue # Position closed, move to next
+
+        # --- 2. ROLLING CHECK ---
+        # Only roll Puts (defensive move to avoid assignment of shares)
+        # Calls (covered calls) we generally let expire or get assigned (shares called away is usually profit taking).
+        # We can detect Put vs Call by looking at the symbol letter (simplistic) or API data.
+        # Unfortunately API 'p' object here might not have 'type' easily accessible unless we fetch contract data.
+        # But we can infer from symbol 'P' or 'C' in OCC format.
+        # Format: RIVN 26 01 30 P 00015500
+        # Right before the price (last 8 chars) is 'P' or 'C'.
+        
+        is_put = "P" in symbol[-9:] # Simple heuristic for OCC
+        
+        if not is_put: 
+            continue
+
+        # Check DTE (Days to Expiration)
+        # We need to parse expiry from symbol or fetch it. Fetching is safer.
+        # Efficiency note: Doing a network call inside a loop is slow, 
+        # but for a retail bot with < 10 positions, it's fine.
+        
+        # Actually, let's try to parse from symbol to save time.
+        # RIVN 26 01 30 P... -> 2026-01-30
+        try:
+            # Find the P/C identifier
+            type_idx = -9
+            date_part = symbol[type_idx-6:type_idx] # "260130"
+            expiry_date = datetime.date(int("20" + date_part[0:2]), int(date_part[2:4]), int(date_part[4:6]))
+            today = get_today()
+            dte = (expiry_date - today).days
+        except Exception as e:
+            logger.warning(f"Could not parse expiry for {symbol}, skipping roll check. Error: {e}")
+            continue
+
+        # Check Triggers
+        if dte <= ROLL_WHEN_DTE_LESS_THAN:
+            # Check ITM (In The Money)
+            # For Puts, ITM if Stock Price < Strike.
+            # We need underlying price.
+            # We can get Strike from symbol.
+            try:
+                strike_part = symbol[-8:] # "00015500"
+                strike_price = float(strike_part) / 1000.0
+            except:
+                continue
+
+            # Need underlying price. 
+            # p.current_price is the option price.
+            # We need to fetch underlying trade.
+            # Underlying symbol is... well, stripped from option symbol.
+            # e.g., RIVN...
+            # This is complex to parse perfectly for all tickers (e.g. BRK.B), 
+            # but for our list it's the prefix text.
+            underlying_sym = symbol[:type_idx-6]
+            
+            should_roll = True
+            if ROLL_WHEN_ITM:
+                latest_trade = client.get_stock_latest_trade(underlying_sym)
+                stock_price = latest_trade[underlying_sym].price
+                
+                if stock_price >= strike_price:
+                    should_roll = False # OTM (Safe), no need to roll
+            
+            if should_roll:
+                msg = f"🔄 Rolling Threatened Put {symbol}! DTE: {dte}, Stock: ${stock_price}, Strike: ${strike_price}. Rolling out."
+                logger.info(msg)
+                
+                # 1. Close Current
+                client.market_buy(symbol, qty=qty_to_close)
+                
+                # 2. Open New
+                # New Expiry: Current + 14 days (approx)
+                # Strike: Same
+                # In a real sophisticated bot, we'd search for the best credit.
+                # Here we will rely on the `sell_puts` function to pick it up NEXT TIME it runs.
+                # Why? Because if we close now, we have cash. 
+                # The next `sell_puts` scan will find the cash and find the best NEW option based on the *current* scoring logic
+                # which is robust (delta, yield). 
+                # This is safer than hardcoding a "blind" roll to a specific date/strike.
+                # It effectively "Rolls" by closing the loser and letting the strategy pick the best new winner.
+                
+                logger.info("Position closed for roll. New position will be selected by strategy scan.")

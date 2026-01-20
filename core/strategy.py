@@ -1,12 +1,54 @@
-from config.params import DELTA_MIN, DELTA_MAX, YIELD_MIN, YIELD_MAX, OPEN_INTEREST_MIN, SCORE_MIN
+from config.params import DELTA_MIN, DELTA_MAX, YIELD_MIN, YIELD_MAX, OPEN_INTEREST_MIN, SCORE_MIN, USE_SMA_FILTER, SMA_WINDOW
+from alpaca.data.timeframe import TimeFrame
+from datetime import datetime, timedelta
+import numpy as np
 
 def filter_underlying(client, symbols, buying_power_limit):
     """
-    Filter underlying symbols based on buying power.  Can add custom logic such as volatility or ranging / support metrics.
+    Filter underlying symbols based on buying power and optional technical trends (SMA).
     """
+    # 1. Price check (Buying Power)
     resp = client.get_stock_latest_trade(symbols)
-
     filtered_symbols = [symbol for symbol in resp if 100*resp[symbol].price <= buying_power_limit]
+
+    # 2. Technical Trend Check (Defensive)
+    if USE_SMA_FILTER and filtered_symbols:
+        trend_filtered = []
+        # We need enough data for the SMA window
+        start_date = datetime.now() - timedelta(days=SMA_WINDOW * 2) # Fetch extra buffer for weekends/holidays
+
+        for symbol in filtered_symbols:
+            try:
+                bars = client.get_stock_bars(symbol, TimeFrame.Day, start_date)
+                # bars is a BarSet. bars[symbol] gives List[Bar]
+                data = bars[symbol]
+                
+                if len(data) < SMA_WINDOW:
+                    # Not enough data? Skip or Allow? Safety says Skip.
+                    print(f"Skipping {symbol}: Not enough history for SMA calculation.")
+                    continue
+                
+                # Get closing prices
+                closes = [b.close for b in data]
+                
+                # Calculate SMA
+                # We want the MOST RECENT SMA value.
+                # Take the last N closes.
+                recent_closes = closes[-SMA_WINDOW:]
+                sma = sum(recent_closes) / len(recent_closes)
+                
+                current_price = resp[symbol].price
+                
+                if current_price > sma:
+                    trend_filtered.append(symbol)
+                else:
+                    print(f"Skipping {symbol}: Price ${current_price:.2f} < SMA{SMA_WINDOW} ${sma:.2f} (Downtrend detected)")
+            except Exception as e:
+                print(f"Error calculating SMA for {symbol}: {e}")
+                # If error, maybe skip to be safe?
+                continue
+        
+        filtered_symbols = trend_filtered
 
     return filtered_symbols
 

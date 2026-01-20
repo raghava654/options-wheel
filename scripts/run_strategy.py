@@ -1,11 +1,11 @@
 from pathlib import Path
 from core.broker_client import BrokerClient
-from core.execution import sell_puts, sell_calls
+from core.execution import sell_puts, sell_calls, manage_positions
 from core.state_manager import update_state, calculate_risk
 from config.credentials import ALPACA_API_KEY, ALPACA_SECRET_KEY, IS_PAPER
 from config.params import MAX_RISK
-from logging.strategy_logger import StrategyLogger
-from logging.logger_setup import setup_logger
+from app_logging.strategy_logger import StrategyLogger
+from app_logging.logger_setup import setup_logger
 from core.cli_args import parse_args
 
 def main():
@@ -32,6 +32,13 @@ def main():
         positions = client.get_positions()
         strat_logger.add_current_positions(positions)
 
+        # 1. Manage Existing Positions (Profit Taking / Rolling)
+        logger.info("Managing existing positions...")
+        manage_positions(client, positions, strat_logger)
+        
+        # Refresh positions after potential closures to get accurate buying power
+        positions = client.get_positions()
+        
         current_risk = calculate_risk(positions)
         
         states = update_state(positions)

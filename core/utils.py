@@ -24,3 +24,7 @@ def get_ny_timestamp():
     ny_tz = pytz.timezone("America/New_York")
     ny_time = datetime.now(ny_tz)
     return ny_time.isoformat()
+
+def get_today():
+    """Return current date (testable wrapper)"""
+    return datetime.today().date()

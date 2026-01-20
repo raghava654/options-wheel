@@ -20,6 +20,7 @@ class Contract:
     last_price: Optional[float] = None
     oi: Optional[int] = None  # Open interest
     underlying_price: Optional[float] = None
+    score: Optional[float] = None  # Strategy score
     client: Optional["BrokerClient"] = field(default=None, repr=False, compare=False)
 
 
@@ -106,6 +107,7 @@ class Contract:
             "last_price": self.last_price,
             "oi": self.oi,
             "underlying_price": self.underlying_price,
+            "score": self.score,
         }
     
     @staticmethod

@@ -7,7 +7,13 @@ It is currently tuned for **RIVN** and **F**, but the logic works for any symbol
 
 We have created a one-click setup script to handle everything for you.
 
-### 1. Run the Strategy
+### 2. Run the Dashboard
+To see your "Command Center" with P&L charts and active trades:
+```powershell
+.\.venv\Scripts\streamlit run dashboard.py
+```
+
+### 3. Run the Strategy
 Open PowerShell in this folder and run:
 
 ```powershell

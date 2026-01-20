@@ -34,6 +34,12 @@ def sell_puts(client, allowed_symbols, buying_power, strat_logger = None):
                 break
             logger.info(f"Selling put: {p.symbol}")
             client.market_sell(p.symbol)
+            
+            # DB LOGGING (Log entry)
+            # PnM is 0 until closed, but we log the premium "potential" or just the event
+            # Let's log the event with 0 PnL for now.
+            tradedb.log_trade(p.symbol, "SELL_PUT", 1, p.bid_price, pnl=0.0, notes="Entry")
+
             if strat_logger:
                 strat_logger.log_sold_puts([p.to_dict()])
     else:
@@ -67,6 +73,10 @@ from config.params import PROFIT_TAKE_RATIO, ROLL_WHEN_DTE_LESS_THAN, ROLL_WHEN_
 from alpaca.trading.enums import AssetClass, PositionSide
 import datetime
 from core.utils import get_ny_timestamp, get_today
+from core.db import TradeDB
+
+# Init DB once
+tradedb = TradeDB()
 
 def manage_positions(client, positions, strat_logger=None):
     """
@@ -101,6 +111,12 @@ def manage_positions(client, positions, strat_logger=None):
             msg = f"💰 Profit Target Reached for {symbol}! Entry: ${entry_price:.2f}, Current: ${current_price:.2f} ({profit_pct:.1%}). Closing position."
             logger.info(msg)
             client.market_buy(symbol, qty=qty_to_close)
+            
+            # DB LOGGING
+            pnl_per_share = entry_price - current_price
+            total_realized_pnl = pnl_per_share * 100 * qty_to_close
+            tradedb.log_trade(symbol, "BUY_CLOSE", qty_to_close, current_price, pnl=total_realized_pnl, notes="Profit Take")
+            
             continue # Position closed, move to next
 
         # --- 2. ROLLING CHECK ---
@@ -171,6 +187,14 @@ def manage_positions(client, positions, strat_logger=None):
                 # 1. Close Current
                 client.market_buy(symbol, qty=qty_to_close)
                 
+                # DB LOGGING
+                # Rolling usually means realizing a loss on the current leg
+                pnl_per_share = entry_price - stock_price # Approx logic if using stock, but we need option price.
+                # Actually p.current_price IS option price.
+                pnl_per_share = entry_price - current_price
+                total_realized_pnl = pnl_per_share * 100 * qty_to_close
+                tradedb.log_trade(symbol, "ROLL_CLOSE", qty_to_close, current_price, pnl=total_realized_pnl, notes=f"Defensive Roll (Stock ${stock_price})")
+
                 # 2. Open New
                 # New Expiry: Current + 14 days (approx)
                 # Strike: Same

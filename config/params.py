@@ -1,5 +1,5 @@
 # The max dollar risk allowed by the strategy.  
-MAX_RISK = 80_000
+MAX_RISK = 10_000
 
 # The range of allowed Delta (absolute value) when choosing puts or calls to sell.  
 # The goal is to balance low assignment risk (lower Delta) with high premiums (higher Delta).
@@ -22,8 +22,8 @@ OPEN_INTEREST_MIN = 100
 SCORE_MIN = 0.05
 
 # Percentage of max profit to capture before closing (Buy-to-Close).
-# 0.50 means we close when we have captured 50% of the premium (price dropped 50%).
-PROFIT_TAKE_RATIO = 0.50
+# 0.80 means we close when we have captured 50% of the premium (price dropped 50%).
+PROFIT_TAKE_RATIO = 0.80
 
 # Rolling Triggers
 ROLL_WHEN_DTE_LESS_THAN = 2  # Roll when 2 days or less to expiration

@@ -1,68 +1,155 @@
 import logging
-from .strategy import filter_underlying, filter_options, score_options, select_options
-from models.contract import Contract
+import datetime
 import numpy as np
+from alpaca.trading.enums import AssetClass, PositionSide
+from .strategy import filter_underlying, filter_options, score_options, select_options
+from .utils import get_ny_timestamp, get_today
+from .db import TradeDB
+from models.contract import Contract
+from config.params import PROFIT_TAKE_RATIO, ROLL_WHEN_DTE_LESS_THAN, ROLL_WHEN_ITM
 
 logger = logging.getLogger(f"strategy.{__name__}")
+
+# Init DB once
+tradedb = TradeDB()
+
+def liquidate_all_with_logging(client, strat_logger=None):
+    """
+    Closes all positions and logs the result to both the strategy logger and TradeDB.
+    """
+    positions = client.get_positions()
+    if not positions:
+        logger.info("No positions to liquidate.")
+        return
+
+    logger.info(f"Liquidating {len(positions)} positions for fresh start...")
+    for p in positions:
+        symbol = p.symbol
+        qty = abs(float(p.qty))
+        side = "SELL_CLOSE" if p.side == PositionSide.LONG else "BUY_CLOSE"
+        
+        # Calculate PnL
+        entry_price = float(p.avg_entry_price)
+        current_price = float(p.current_price)
+        
+        # Realized PnL logic
+        # For long positions: (current - entry) * qty
+        # For short positions: (entry - current) * qty
+        multiplier = 100 if p.asset_class == AssetClass.US_OPTION else 1
+        
+        if p.side == PositionSide.LONG:
+            pnl = (current_price - entry_price) * qty * multiplier
+        else:
+            pnl = (entry_price - current_price) * qty * multiplier
+            
+        logger.info(f"Liquidating {symbol} ({p.side}) at ${current_price:.2f}. PnL: ${pnl:.2f}")
+        
+        # Execute closure via client
+        client.trade_client.close_position(symbol)
+        
+        # Log to local DB for Dashboard
+        tradedb.log_trade(symbol, side, int(qty), current_price, pnl=pnl, notes="Fresh Start Liquidation")
+
+from config.params import (
+    DELTA_MIN, DELTA_MAX, YIELD_MIN, YIELD_MAX, 
+    OPEN_INTEREST_MIN, SMA_WINDOW, USE_SMA_FILTER,
+    PROFIT_TAKE_RATIO, ROLL_WHEN_DTE_LESS_THAN, ROLL_WHEN_ITM
+)
 
 def sell_puts(client, allowed_symbols, buying_power, strat_logger = None):
     """
     Scan allowed symbols and sell short puts up to the buying power limit.
     """
+    if strat_logger:
+        strat_logger.set_strategy_params({
+            "MAX_RISK": buying_power,
+            "DELTA_RANGE": f"{DELTA_MIN}-{DELTA_MAX}",
+            "YIELD_RANGE": f"{YIELD_MIN:%}-{YIELD_MAX:%}",
+            "OI_MIN": OPEN_INTEREST_MIN,
+            "USE_SMA": USE_SMA_FILTER,
+            "SMA_WINDOW": SMA_WINDOW
+        })
+
     if not allowed_symbols or buying_power <= 0:
+        if strat_logger and buying_power <= 0:
+            for s in allowed_symbols:
+                strat_logger.log_scan_result(s, "SKIP", "Insufficient buying power (0)")
         return
 
     logger.info("Searching for put options...")
-    filtered_symbols = filter_underlying(client, allowed_symbols, buying_power)
+    filtered_symbols = filter_underlying(client, allowed_symbols, buying_power, strat_logger=strat_logger)
     strat_logger.set_filtered_symbols(filtered_symbols)
-    if len(filtered_symbols) == 0:
-        logger.info("No symbols found with sufficient buying power.")
-        return
-    option_contracts = client.get_options_contracts(filtered_symbols, 'put')
-    snapshots = client.get_option_snapshot([c.symbol for c in option_contracts])
-    put_options = filter_options([Contract.from_contract_snapshot(contract, snapshots.get(contract.symbol, None)) for contract in option_contracts if snapshots.get(contract.symbol, None)])
     
-    if put_options:
-        logger.info("Scoring put options...")
-        scores = score_options(put_options)
+    if len(filtered_symbols) == 0:
+        logger.info("No symbols passed the underlying filters.")
+        return
+
+    option_contracts = client.get_options_contracts(filtered_symbols, 'put')
+    if not option_contracts:
+        logger.info("No active put contracts found for filtered symbols.")
+        for s in filtered_symbols:
+            strat_logger.log_scan_result(s, "SKIP", "No active options contracts in range")
+        return
+
+    snapshots = client.get_option_snapshot([c.symbol for c in option_contracts])
+    
+    # Filter and score
+    all_candidates = [Contract.from_contract_snapshot(contract, snapshots.get(contract.symbol, None)) 
+                      for contract in option_contracts if snapshots.get(contract.symbol, None)]
+    
+    # NEW: Pass strat_logger for per-contract rejection logging
+    put_options = filter_options(all_candidates, strat_logger=strat_logger)
+    
+    if not put_options:
+        logger.info("No put options met the delta/yield/OI requirements.")
+        return
+    
+    logger.info(f"Scoring {len(put_options)} put options...")
+    scores = score_options(put_options)
+    
+    # Attach scores to contracts for audit
+    for p, s in zip(put_options, scores):
+        p.score = s
         
-        # Attach scores to contracts for audit
-        for p, s in zip(put_options, scores):
-            p.score = s
+    # Log populated contracts including SCORES
+    if strat_logger:
+        strat_logger.log_put_options([p.to_dict() for p in put_options])
+
+    selected = select_options(put_options, scores)
+    for p in selected:
+        cost = 100 * p.strike 
+        if buying_power < cost:
+            continue
             
-        # Log populated contracts including SCORES
+        buying_power -= cost
+        logger.info(f"Selling put: {p.symbol}")
+        client.market_sell(p.symbol)
+        
+        tradedb.log_trade(p.symbol, "SELL_PUT", 1, p.bid_price, pnl=0.0, notes="Entry")
+
         if strat_logger:
-            strat_logger.log_put_options([p.to_dict() for p in put_options])
-
-        put_options = select_options(put_options, scores)
-        for p in put_options:
-            buying_power -= 100 * p.strike 
-            if buying_power < 0:
-                break
-            logger.info(f"Selling put: {p.symbol}")
-            client.market_sell(p.symbol)
-            
-            # DB LOGGING (Log entry)
-            # PnM is 0 until closed, but we log the premium "potential" or just the event
-            # Let's log the event with 0 PnL for now.
-            tradedb.log_trade(p.symbol, "SELL_PUT", 1, p.bid_price, pnl=0.0, notes="Entry")
-
-            if strat_logger:
-                strat_logger.log_sold_puts([p.to_dict()])
-    else:
-        logger.info("No put options found with sufficient delta and open interest.")
+            strat_logger.log_sold_puts(p.to_dict())
 
 def sell_calls(client, symbol, purchase_price, stock_qty, strat_logger = None):
     """
     Select and sell covered calls.
     """
+    if strat_logger:
+        strat_logger.set_strategy_params({
+            "PROFIT_TAKE": f"{PROFIT_TAKE_RATIO*100}%",
+            "ROLL_DTE": ROLL_WHEN_DTE_LESS_THAN,
+            "ROLL_ITM_ONLY": ROLL_WHEN_ITM
+        })
+
     if stock_qty < 100:
         msg = f"Not enough shares of {symbol} to cover short calls!  Only {stock_qty} shares are held and at least 100 are needed!"
         logger.error(msg)
         raise ValueError(msg)
 
     logger.info(f"Searching for call options on {symbol}...")
-    call_options = filter_options([Contract.from_contract(option, client) for option in client.get_options_contracts([symbol], 'call')], purchase_price)
+    # Pass strat_logger and min_strike (purchase_price)
+    call_options = filter_options([Contract.from_contract(option, client) for option in client.get_options_contracts([symbol], 'call')], min_strike=purchase_price, strat_logger=strat_logger)
+    
     if strat_logger:
         strat_logger.log_call_options([c.to_dict() for c in call_options])
 
@@ -76,14 +163,7 @@ def sell_calls(client, symbol, purchase_price, stock_qty, strat_logger = None):
     else:
         logger.info(f"No viable call options found for {symbol}")
 
-from config.params import PROFIT_TAKE_RATIO, ROLL_WHEN_DTE_LESS_THAN, ROLL_WHEN_ITM
-from alpaca.trading.enums import AssetClass, PositionSide
-import datetime
-from core.utils import get_ny_timestamp, get_today
-from core.db import TradeDB
-
-# Init DB once
-tradedb = TradeDB()
+# Manage Positions logic
 
 def manage_positions(client, positions, strat_logger=None):
     """

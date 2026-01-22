@@ -25,12 +25,14 @@ class TestAdvancedFeatures(unittest.TestCase):
         self.default_trade.price = 1000.0
         self.mock_client.get_stock_latest_trade.return_value = {"RIVN": self.default_trade}
 
+    @patch('core.execution.PROFIT_TAKE_RATIO', 0.50)
     def test_profit_taking(self):
         self.mock_position.current_price = "0.40" # 60% profit
         manage_positions(self.mock_client, [self.mock_position], self.mock_logger)
         self.mock_client.market_buy.assert_called_with(self.mock_position.symbol, qty=1)
         print("[PASS] Profit Taking Triggered")
 
+    @patch('core.execution.PROFIT_TAKE_RATIO', 0.50)
     def test_profit_taking_hold(self):
         self.mock_position.current_price = "0.60" # 40% profit
         manage_positions(self.mock_client, [self.mock_position], self.mock_logger)

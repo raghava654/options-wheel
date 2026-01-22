@@ -32,6 +32,6 @@ else {
     exit 1
 }
 
-Write-Host "`nStep 4: Running Strategy (Fresh Start)..."
-& $venvPython -m scripts.run_strategy --fresh-start --log-level INFO --log-to-file --strat-log
+Write-Host "`nStep 4: Running Strategy..."
+& $venvPython -m scripts.run_strategy --log-level INFO --log-to-file --strat-log
 Write-Host "`nStrategy execution check complete. Check the logs for details."

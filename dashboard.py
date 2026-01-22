@@ -123,15 +123,45 @@ with tab3:
             selected_log = logs[selected_run_idx]
             
             st.markdown(f"**Run Time:** {selected_log.get('datetime')}")
-            st.markdown(f"**Buying Power:** ${selected_log.get('buying_power', 0):,.2f}")
             
-            # Put Options Analysis
+            # 1. Strategy Principles (NEW)
+            params = selected_log.get("strategy_params", {})
+            if params:
+                 cols = st.columns(len(params))
+                 for i, (key, val) in enumerate(params.items()):
+                     cols[i].metric(label=key.replace("_", " ").title(), value=str(val))
+            
+            st.markdown("---")
+
+            # 2. Underlying Scan Audit
+            scan_data = selected_log.get("scan_audit", [])
+            if scan_data:
+                with st.expander("Step 1: Underlying Scan (Buying Power & Trend Filters)", expanded=False):
+                    scan_df = pd.DataFrame(scan_data)
+                    st.dataframe(scan_df, use_container_width=True)
+
+            # 3. Contract Rejection Audit (NEW)
+            rejection_data = selected_log.get("option_rejections", [])
+            if rejection_data:
+                with st.expander("Step 2: Contract Filtering (Delta, Yield, OI)", expanded=False):
+                    st.markdown("These contracts were scanned but rejected because they didn't meet the strategy principles.")
+                    rej_df = pd.DataFrame(rejection_data)
+                    # Sort by strike for readability
+                    rej_df = rej_df.sort_values(['symbol', 'strike'])
+                    st.dataframe(rej_df, use_container_width=True)
+
+            # 4. Final Candidates Analysis
             puts_data = selected_log.get("put_options", [])
             sold_puts = selected_log.get("sold_puts", [])
-            sold_symbols = [p['symbol'] for p in sold_puts] if sold_puts else []
+            # Handle if sold_puts is a dict (new) or list (old)
+            if isinstance(sold_puts, dict):
+                sold_symbols = [sold_puts.get('symbol')]
+            else:
+                sold_symbols = [p['symbol'] for p in sold_puts] if sold_puts else []
 
             if puts_data:
-                st.write(f"Found {len(puts_data)} potential put contracts.")
+                st.subheader("Step 3: Final Candidates & Selection")
+                st.markdown("Green rows indicate the contracts actually SOLD.")
                 audit_df = pd.DataFrame(puts_data)
                 
                 # Highlight winners
@@ -142,10 +172,8 @@ with tab3:
 
                 # Columns to show
                 cols = ['symbol', 'strike', 'dte', 'delta', 'underlying_price', 'score']
-                # Filter to existing cols
                 cols = [c for c in cols if c in audit_df.columns]
                 
-                # Sort by score
                 if 'score' in audit_df.columns:
                     audit_df = audit_df.sort_values('score', ascending=False)
                 
@@ -154,10 +182,14 @@ with tab3:
                     use_container_width=True
                 )
             else:
-                st.info("No put options scanned in this run.")
+                if not rejection_data:
+                    st.info("No options were scanned in this run.")
+                else:
+                    st.warning("All scanned options were rejected in Step 2.")
                 
         except Exception as e:
-            st.error(f"Error parse log: {e}")
+             st.error(f"Error parse log: {e}")
+             st.exception(e) # More detail for debugging
     else:
         st.warning("No strategy logs found yet.")
 

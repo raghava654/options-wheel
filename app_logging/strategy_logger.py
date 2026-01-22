@@ -10,8 +10,11 @@ class StrategyLogger:
         self.log_entry = {}
 
         if self.enabled:
+            print(f"[DEBUG] StrategyLogger initialized. Writing to: {self.log_file.absolute()}")
             self.log_file.parent.mkdir(parents=True, exist_ok=True)
             self.log_entry["datetime"] = get_ny_timestamp()
+        else:
+            print("[DEBUG] StrategyLogger is DISABLED.")
 
     def set_fresh_start(self, is_fresh_start: bool):
         if self.enabled:
@@ -45,9 +48,38 @@ class StrategyLogger:
         if self.enabled:
             self.log_entry["allowed_symbols"] = symbols
 
+    def set_strategy_params(self, params_dict: dict):
+        if self.enabled:
+            self.log_entry["strategy_params"] = params_dict
+
     def set_filtered_symbols(self, symbols: list):
         if self.enabled:
             self.log_entry["filtered_symbols"] = symbols
+
+    def log_scan_result(self, symbol: str, status: str, reason: str = ""):
+        if self.enabled:
+            if "scan_audit" not in self.log_entry:
+                self.log_entry["scan_audit"] = []
+            self.log_entry["scan_audit"].append({
+                "symbol": symbol,
+                "status": status,
+                "reason": reason
+            })
+
+    def log_option_rejection(self, symbol: str, strike: float, reason: str, data: dict = None):
+        if self.enabled:
+            if "option_rejections" not in self.log_entry:
+                self.log_entry["option_rejections"] = []
+            
+            entry = {
+                "symbol": symbol,
+                "strike": strike,
+                "reason": reason
+            }
+            if data:
+                entry.update(data)
+            
+            self.log_entry["option_rejections"].append(entry)
     
     def log_call_options(self, call_options: list[dict]):
         if self.enabled:
@@ -70,6 +102,7 @@ class StrategyLogger:
             self.log_entry["sold_puts"].append(put_dict)
 
     def save(self):
+        print(f"[DEBUG] StrategyLogger.save() called. Enabled: {self.enabled}")
         if not self.enabled:
             return
 
